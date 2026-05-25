@@ -1,0 +1,626 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Anneau Spectral — Édition cosmologique (offset unifié)</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { background: #020306; overflow: hidden; font-family: 'Courier New', monospace; }
+  canvas { display: block; }
+  #lambda-clock { position: fixed; bottom: 60px; left: 50%; transform: translateX(-50%); pointer-events: none; text-align: center; background: radial-gradient(ellipse at center, rgba(140,150,180,0.18) 0%, rgba(80,90,110,0.10) 30%, rgba(30,35,50,0.04) 55%, transparent 72%); padding: 22px 70px 18px; border-radius: 50%; }
+  #lambda-val { font-size: 56px; font-weight: bold; letter-spacing: 4px; font-family: 'Courier New', monospace; text-shadow: 0 0 20px currentColor, 0 0 50px currentColor, 0 0 80px currentColor; }
+  #lambda-sub { font-size: 12px; letter-spacing: 3px; opacity: 0.55; margin-top: -2px; font-family: 'Courier New', monospace; text-shadow: 0 0 8px currentColor; }
+  #tempo { position: fixed; bottom: 36px; left: 50%; transform: translateX(-50%); font-size: 9px; letter-spacing: 2px; opacity: 0.35; pointer-events: none; font-family: 'Courier New', monospace; text-shadow: 0 0 6px currentColor; }
+  #hud { position: fixed; top: 20px; left: 24px; font-size: 10px; line-height: 1.8; color: #445; pointer-events: none; font-family: 'Courier New', monospace; }
+  #hud .val { color: #99AABB; }
+  #hud .phase { color: #FFCC44; }
+  #hud .nadir { color: #FF4422; font-weight: bold; text-shadow: 0 0 10px #FF2200, 0 0 20px #FF0000; }
+  #info { position: fixed; top: 20px; right: 24px; color: #334; font-size: 9px; pointer-events: none; text-align: right; font-family: 'Courier New', monospace; }
+  #controls { position: fixed; bottom: 12px; left: 24px; color: #334; font-size: 9px; pointer-events: none; font-family: 'Courier New', monospace; }
+  #relativity { position: fixed; bottom: 12px; right: 24px; color: #334; font-size: 8px; pointer-events: none; font-family: 'Courier New', monospace; text-align: right; }
+</style>
+</head>
+<body>
+<div id="hud">
+  ◈&nbsp;1 ROTATION&nbsp;TERRESTRE&nbsp;◈<br>
+  PHASE&nbsp;<span id="hud_phase" class="phase">--</span><br>
+  NADIR&nbsp;<span id="hud_nadir" class="val">0nm</span>&nbsp;&bull;&nbsp;ZÉNITH&nbsp;<span id="hud_midi" class="val">555nm</span><br>
+  JOUR&nbsp;<span id="hud_daypct" class="val">--</span>&nbsp;&bull;&nbsp;NUIT&nbsp;<span id="hud_nightpct" class="val">--</span><br>
+  LUNE&nbsp;<span id="hud_moon" class="val">--</span><br>
+  &phi;&nbsp;<span id="hud_phi" class="val">1.618</span>&nbsp;&bull;&nbsp;f&nbsp;<span id="hud_freq" class="val">---</span>&nbsp;THz
+</div>
+<div id="lambda-clock"><div id="lambda-val">555</div><div id="lambda-sub">n m</div></div>
+<div id="tempo">1 nm = --.- s</div>
+<div id="info">[← →] ±1° &bull; [Shift] ±15° &bull; [Ctrl] ±1 jour &bull; [Espace] figer &bull; [0] reset</div>
+<div id="controls"><span id="location-name">LAGNY-SUR-MARNE&nbsp;48.88°N&nbsp;2.71°E</span> &bull; aube&nbsp;<span id="ctl_lever" class="val">380nm</span>&nbsp;&bull;&nbsp;crépuscule&nbsp;<span id="ctl_coucher" class="val">700nm</span></div>
+<div id="relativity"><span id="hud_gamma">γ-1 = --- ppb</span></div>
+
+<script type="importmap">
+{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+
+// ═══════════════════════════════════════════════════════════════════════
+//  SOLAR CALCULATOR AVEC OFFSET TEMPOREL GLOBAL
+// ═══════════════════════════════════════════════════════════════════════
+
+const SolarCalc = {
+  lat: 48.8783, lon: 2.7068, _gpsLocated: false,
+  _offsetDays: 0,      // décalage en jours (piloté par SpectralEngine._offsetDeg)
+  _dailyCache: null, _dailyKey: null,
+  _moonCache: null, _moonCacheKey: null,
+
+  // JD de l'instant présent + offset
+  _jdWithOffset() {
+    const now = new Date();
+    let y = now.getUTCFullYear(), m = now.getUTCMonth() + 1;
+    const d = now.getUTCDate() + now.getUTCHours()/24 + now.getUTCMinutes()/1440 + now.getUTCSeconds()/86400;
+    if (m <= 2) { y -= 1; m += 12; }
+    const A = Math.floor(y/100), B = 2 - A + Math.floor(A/4);
+    const jd = Math.floor(365.25*(y+4716)) + Math.floor(30.6001*(m+1)) + d + B - 1524.5;
+    return jd + this._offsetDays;
+  },
+
+  // JD sans offset (pour le temps réel, rarement utilisé)
+  _jd(date) { return this._jdWithOffset(); }, // redirection pour compatibilité
+
+  _gmst(jd) {
+    const T = (jd - 2451545.0) / 36525;
+    let gmst = 280.46061837 + 360.98564736629 * (jd - 2451545.0) + 0.000387933 * T * T - T * T * T / 38710000;
+    return ((gmst % 360) + 360) % 360;
+  },
+
+  _sunCoords(jd) {
+    const n = jd - 2451545.0;
+    const L = (280.46646 + 0.98564736 * n) % 360;
+    const g = (357.528 + 0.98560028 * n) % 360;
+    const gRad = g * Math.PI/180;
+    const lambda = L + 1.915 * Math.sin(gRad) + 0.020 * Math.sin(2*gRad);
+    const epsilon = (23.439 - 0.00000036 * n) * Math.PI/180;
+    const dec = Math.asin(Math.sin(epsilon) * Math.sin(lambda * Math.PI/180));
+    const y = Math.cos(epsilon) * Math.sin(lambda * Math.PI/180);
+    const x = Math.cos(lambda * Math.PI/180);
+    let ra = Math.atan2(y, x) * 180 / Math.PI;
+    if (ra < 0) ra += 360;
+    return { dec, ra };
+  },
+
+  _equationDuTemps(jd) {
+    const n = jd - 2451545.0;
+    const L = (280.46646 + 0.98564736 * n) % 360;
+    const g = (357.528 + 0.98560028 * n) % 360;
+    const lambda = L + 1.915 * Math.sin(g * Math.PI/180) + 0.020 * Math.sin(2*g * Math.PI/180);
+    const eot_min = 4 * (L - lambda);
+    return eot_min * 0.25;
+  },
+
+  _compute() {
+    const jd = this._jdWithOffset();
+    const { dec, ra } = this._sunCoords(jd);
+    let lmst = (this._gmst(jd) + this.lon) % 360;
+    let ha = (lmst - ra + 360) % 360;
+    const eotDeg = this._equationDuTemps(jd);
+    ha = (ha + eotDeg + 360) % 360;
+
+    const latRad = this.lat * Math.PI/180;
+    const zenith = (90 + 50/60) * Math.PI/180;
+    const cosHA0 = (Math.cos(zenith) - Math.sin(latRad)*Math.sin(dec)) / (Math.cos(latRad)*Math.cos(dec));
+    let haRiseDeg, haSetDeg, jourDeg;
+    if (Math.abs(cosHA0) > 1) {
+      haRiseDeg = cosHA0 > 0 ? 0 : 180;
+      haSetDeg = haRiseDeg;
+      jourDeg = cosHA0 > 0 ? 360 : 0;
+    } else {
+      const ha0 = Math.acos(cosHA0) * 180 / Math.PI;
+      haRiseDeg = (360 - ha0) % 360;
+      haSetDeg = ha0;
+      jourDeg = 2 * ha0;
+    }
+    const nuitDeg = 360 - jourDeg;
+    return { ha, haLever: haRiseDeg, haCoucher: haSetDeg, haMidi: 0, haNadir: 180, jourDeg, nuitDeg, dec };
+  },
+
+  get ha() {
+    const jd = this._jdWithOffset();
+    const { ra } = this._sunCoords(jd);
+    let ha = ((this._gmst(jd) + this.lon - ra) % 360 + 360) % 360;
+    const eotDeg = this._equationDuTemps(jd);
+    return (ha + eotDeg + 360) % 360;
+  },
+
+  _dailyData() {
+    const jd = Math.floor(this._jdWithOffset() * 1440) / 1440; // clé à la minute près
+    if (!this._dailyCache || this._dailyKey !== jd) {
+      this._dailyCache = this._compute();
+      this._dailyKey = jd;
+    }
+    return this._dailyCache;
+  },
+
+  get haLever() { return this._dailyData().haLever; },
+  get haCoucher() { return this._dailyData().haCoucher; },
+  get haMidi() { return this._dailyData().haMidi; },
+  get haNadir() { return this._dailyData().haNadir; },
+  get jourDeg() { return this._dailyData().jourDeg; },
+  get nuitDeg() { return this._dailyData().nuitDeg; },
+
+  // LUNE : utilise le JD décalé
+  _moonCompute() {
+    const jd = this._jdWithOffset();
+    const T = (jd - 2451545.0) / 36525;
+    const Lp = (218.3164477 + 481267.88123421 * T) % 360;
+    const D  = (297.8501921 + 445267.1114034  * T) % 360;
+    const M  = (357.5291092 + 35999.0502909  * T) % 360;
+    const Mp = (134.9633964 + 477198.8675055  * T) % 360;
+    const F  = (93.2720950 + 483202.0175233  * T) % 360;
+    const dLon = -1.274 * Math.sin((Mp - 2*D) * Math.PI/180)
+                +0.658 * Math.sin(2*D * Math.PI/180)
+                -0.186 * Math.sin(M * Math.PI/180)
+                -0.059 * Math.sin((2*Mp - 2*D) * Math.PI/180)
+                -0.057 * Math.sin((Mp - 2*D + M) * Math.PI/180)
+                +0.053 * Math.sin((Mp + 2*D) * Math.PI/180)
+                +0.046 * Math.sin((2*D - M) * Math.PI/180)
+                +0.041 * Math.sin((Mp - M) * Math.PI/180)
+                -0.035 * Math.sin(D * Math.PI/180)
+                -0.031 * Math.sin((Mp + M) * Math.PI/180);
+    const moonLon = (Lp + dLon + 360) % 360;
+    const dLat = -0.173 * Math.sin((F - 2*D) * Math.PI/180) -0.055 * Math.sin((Mp - F - 2*D) * Math.PI/180);
+    const moonLat = 5.128 * Math.sin(F * Math.PI/180) + dLat;
+    const Drad = D * Math.PI/180, MpRad = Mp * Math.PI/180, MRad = M * Math.PI/180;
+    const moonDist = 385000.56 - 20905.355 * Math.cos(MpRad) - 3699.111 * Math.cos(2*Drad - MpRad)
+                     - 2955.968 * Math.cos(2*Drad) - 569.925 * Math.cos(2*MpRad) + 48.888 * Math.cos(MRad)
+                     + 246.158 * Math.cos(MpRad - 2*Drad) - 152.138 * Math.cos(MpRad + 2*Drad);
+    const Lsun = (280.46646 + 36000.76983 * T) % 360;
+    const Msun = (357.52911 + 35999.05029 * T) % 360;
+    const sunLon = (Lsun + 1.915 * Math.sin(Msun * Math.PI/180) + 0.020 * Math.sin(2*Msun * Math.PI/180)) % 360;
+    let phaseAngle = (moonLon - sunLon + 360) % 360;
+    const illum = (1 - Math.cos(phaseAngle * Math.PI/180)) / 2;
+    return { lon: moonLon, lat: moonLat, dist: moonDist, phase: phaseAngle, illum, _mp: Mp, _D: D, _M: M };
+  },
+
+  get moon() {
+    const jdMinute = Math.floor(this._jdWithOffset() * 1440);
+    if (!this._moonCache || this._moonCacheKey !== jdMinute) {
+      this._moonCache = this._moonCompute();
+      this._moonCacheKey = jdMinute;
+    }
+    return this._moonCache;
+  },
+};
+
+// Géolocalisation (inchangée)
+const locationEl = document.getElementById('location-name');
+function updateLocationDisplay() {
+  const lat = SolarCalc.lat.toFixed(2), lon = Math.abs(SolarCalc.lon).toFixed(2);
+  const ew = SolarCalc.lon >= 0 ? 'E' : 'W', ns = SolarCalc.lat >= 0 ? 'N' : 'S';
+  locationEl.textContent = SolarCalc._gpsLocated ? `${ns}${lat}° ${ew}${lon}°` : `LAGNY-SUR-MARNE 48.88°N 2.71°E`;
+}
+if ('geolocation' in navigator) {
+  navigator.geolocation.getCurrentPosition(pos => { SolarCalc.lat = pos.coords.latitude; SolarCalc.lon = pos.coords.longitude; SolarCalc._gpsLocated = true; SolarCalc._dailyCache = null; updateLocationDisplay(); }, () => updateLocationDisplay(), { enableHighAccuracy: false, timeout: 5000 });
+  navigator.geolocation.watchPosition(pos => { if (Math.abs(pos.coords.latitude - SolarCalc.lat) > 0.05 || Math.abs(pos.coords.longitude - SolarCalc.lon) > 0.05) { SolarCalc.lat = pos.coords.latitude; SolarCalc.lon = pos.coords.longitude; SolarCalc._dailyCache = null; updateLocationDisplay(); } }, null, { enableHighAccuracy: false, timeout: 10000 });
+} else updateLocationDisplay();
+
+// ═══════════════════════════════════════════════════════════════════════
+//  SPECTRAL ENGINE — offset en degrés synchronisé avec SolarCalc._offsetDays
+// ═══════════════════════════════════════════════════════════════════════
+
+const SpectralEngine = {
+  _offsetDeg: 0,
+  PHI: (1 + Math.sqrt(5))/2,
+
+  rotationHA() {
+    return (SolarCalc.ha + this._offsetDeg + 360) % 360;
+  },
+
+  luminosityFactor(wl) {
+    if (wl < 380) return 0;
+    if (wl < 420) return (wl - 380)/40 * 0.0004;
+    if (wl < 440) return 0.002 + (wl-420)/20 * 0.018;
+    if (wl < 500) return 0.02 + (wl-440)/60 * 0.6;
+    if (wl < 600) return 0.62 + (wl-500)/100 * 0.32;
+    if (wl < 700) return 0.94 - (wl-600)/100 * 0.94;
+    if (wl < 780) return 0.001 * (780 - wl)/80;
+    return 0;
+  },
+
+  wavelengthToRGB(wl) {
+    if (wl < 0.5) return [0.001, 0.001, 0.003];
+    if (wl < 100) { const t = wl/100; return [0.01*t, 0.005*t, 0.012*t]; }
+    if (wl < 380) { const t = (wl-100)/280; return [0.02+0.08*t, 0.01+0.03*t, 0.02+0.06*t]; }
+    let r,g,b;
+    if (wl < 440) { r = -(wl-440)/60; g=0; b=1; }
+    else if (wl < 490) { r=0; g=(wl-440)/50; b=1; }
+    else if (wl < 510) { r=0; g=1; b=-(wl-510)/20; }
+    else if (wl < 580) { r=(wl-510)/70; g=1; b=0; }
+    else if (wl < 645) { r=1; g=-(wl-645)/65; b=0; }
+    else if (wl <= 700) { r=1; g=0; b=0; }
+    else if (wl > 780) {
+      const t = Math.min(1, (wl-780)/400);
+      return [(1-t)*0.3, t*0.2, t*0.5];
+    }
+    else { const t=(wl-700)/80, f=1-t*0.95; return [f*1.0, 0, f*0.01]; }
+    let factor = (wl<420) ? 0.3+0.7*Math.max(0,Math.min(1,(wl-380)/40)) : (wl>645) ? 0.3+0.7*Math.max(0,Math.min(1,(700-wl)/55)) : 1.0;
+    let rgb = [Math.max(0,Math.min(1,r*factor)), Math.max(0,Math.min(1,g*factor)), Math.max(0,Math.min(1,b*factor))];
+    const lum = this.luminosityFactor(wl);
+    if (wl < 380 || wl > 700) rgb = rgb.map(c => c * lum * 0.8);
+    return rgb;
+  },
+
+  _catmullRom(p0,p1,p2,p3,t) {
+    const t2=t*t, t3=t2*t;
+    return 0.5*((2*p1)+(-p0+p2)*t+(2*p0-5*p1+4*p2-p3)*t2+(-p0+3*p1-3*p2+p3)*t3);
+  },
+
+  _anchors() {
+    const haLever = SolarCalc.haLever, haCoucher = SolarCalc.haCoucher, haNadir = 180;
+    const aLever = ((haLever - haNadir)+360)%360;
+    const aMidi = 180;
+    const aCoucher = ((haCoucher - haNadir)+360)%360;
+    const nightRate = aLever>0 ? 380/aLever : 0;
+    const lambdaMax = 700 + nightRate*(360 - aCoucher);
+    return [{deg:0, wl:0.1}, {deg:aLever, wl:380}, {deg:aMidi, wl:555}, {deg:aCoucher, wl:700}, {deg:360, wl:lambdaMax}];
+  },
+
+  wavelengthAtAngle(degSinceNadir) {
+    const d = ((degSinceNadir%360)+360)%360;
+    const A = this._anchors();
+    for(let i=0;i<A.length-1;i++) {
+      if(d<=A[i+1].deg) {
+        const p0 = i>0 ? A[i-1].wl : A[i].wl;
+        const p1 = A[i].wl, p2 = A[i+1].wl;
+        const p3 = i<A.length-2 ? A[i+2].wl : A[i+1].wl;
+        const segLen = A[i+1].deg - A[i].deg;
+        const t = segLen>0 ? (d-A[i].deg)/segLen : 0;
+        let wl = this._catmullRom(p0,p1,p2,p3,Math.min(1,Math.max(0,t)));
+        wl = Math.min(A[i+1].wl, Math.max(A[i].wl, wl));
+        return wl;
+      }
+    }
+    return A[A.length-1].wl;
+  },
+
+  currentWavelength() {
+    const ha = this.rotationHA();
+    const degSinceNadir = ((ha - 180)+360)%360;
+    const wl = this.wavelengthAtAngle(degSinceNadir);
+    const A = this._anchors();
+    let phase = (degSinceNadir < A[1].deg) ? '⬆ NUIT → AUBE' : (degSinceNadir < A[2].deg) ? '⬆ AUBE → ZÉNITH' : (degSinceNadir < A[3].deg) ? '⬆ ZÉNITH → CRÉPUSCULE' : '⬆ CRÉPUSCULE → NADIR';
+    return { wl, phase, nearNadir: wl<2, lambdaMax: A[4].wl };
+  },
+
+  getColor() {
+    const cw = this.currentWavelength();
+    const wl = cw.wl, nearNadir = cw.nearNadir || wl<1.5;
+    const isIR = wl>700, isSubVisible = wl<380;
+    let intensity = nearNadir ? 0.06 : (isIR ? 0.5-0.3*Math.min(1,(wl-700)/380) : (isSubVisible ? 0.2+0.4*(wl/380) : 0.6+0.4*Math.min(1,wl/555)));
+    return { rgb: this.wavelengthToRGB(wl), wavelength: Math.round(wl), phase: cw.phase, isNadir: nearNadir, isIR, isSubVisible, intensity, wlExact: wl, lambdaMax: cw.lambdaMax||1080 };
+  },
+
+  rgbToHex(rgb) { const h=v=>Math.round(Math.max(0,Math.min(1,v))*255).toString(16).padStart(2,'0'); return `#${h(rgb[0])}${h(rgb[1])}${h(rgb[2])}`; }
+};
+
+// Texture de l'anneau (identique à la version précédente, mais on utilise les fonctions mises à jour)
+function createRingTexture() {
+  const W=2048, H=32, c=document.createElement('canvas');
+  c.width=W; c.height=H; const ctx=c.getContext('2d');
+  ctx.fillStyle='#000000'; ctx.fillRect(0,0,W,H);
+  for(let x=0;x<W;x++) {
+    const deg=(x/W)*360;
+    const lambda=SpectralEngine.wavelengthAtAngle(deg);
+    let [r,g,b]=SpectralEngine.wavelengthToRGB(lambda);
+    if(lambda>=380 && lambda<=700){ const soft=0.55; r*=soft; g*=soft; b*=soft; }
+    ctx.fillStyle=`rgb(${Math.round(r*255)},${Math.round(g*255)},${Math.round(b*255)})`;
+    ctx.fillRect(x,0,1,H);
+  }
+  const degLever=((SolarCalc.haLever-180)+360)%360, degMidi=180, degCoucher=((SolarCalc.haCoucher-180)+360)%360;
+  const marks=[{deg:0,label:'NADIR 0nm',color:'#FF3311'},{deg:degLever,label:`${Math.round(SpectralEngine.wavelengthAtAngle(degLever))}nm`,color:'#9966CC'},{deg:degMidi,label:`${Math.round(SpectralEngine.wavelengthAtAngle(degMidi))}nm`,color:'#44CC66'},{deg:degCoucher,label:`${Math.round(SpectralEngine.wavelengthAtAngle(degCoucher))}nm`,color:'#FF4422'}];
+  marks.forEach(m=>{ const mx=(m.deg/360)*W; ctx.strokeStyle=m.color; ctx.lineWidth=2; ctx.beginPath(); ctx.moveTo(mx,0); ctx.lineTo(mx,H); ctx.stroke(); ctx.fillStyle='#ffffff'; ctx.font='bold 11px Courier New'; ctx.fillText(m.label,mx+4,H-5); });
+  const tex=new THREE.CanvasTexture(c); tex.wrapU=THREE.RepeatWrapping; tex.wrapV=THREE.RepeatWrapping; tex.colorSpace=THREE.SRGBColorSpace; tex.minFilter=THREE.LinearMipmapLinearFilter; tex.magFilter=THREE.LinearFilter; tex.generateMipmaps=true;
+  return tex;
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+//  SCÈNE 3D (identique à la version précédente, mais on conserve tout)
+// ═══════════════════════════════════════════════════════════════════════
+
+const renderer=new THREE.WebGLRenderer({antialias:true,alpha:false});
+renderer.setPixelRatio(Math.min(window.devicePixelRatio,2));
+renderer.setSize(window.innerWidth,window.innerHeight);
+renderer.shadowMap.enabled=true;
+renderer.toneMapping=THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure=1.2;
+document.body.prepend(renderer.domElement);
+
+const scene=new THREE.Scene(); scene.background=new THREE.Color('#020306'); scene.fog=new THREE.FogExp2('#020306',0.0004);
+const camera=new THREE.PerspectiveCamera(42,window.innerWidth/window.innerHeight,0.5,40);
+camera.position.set(0,2.5,7); camera.lookAt(0,0,0);
+const controls=new OrbitControls(camera,renderer.domElement);
+controls.target.set(0,0,0); controls.enableDamping=true; controls.dampingFactor=0.06; controls.minDistance=2; controls.maxDistance=20; controls.maxPolarAngle=Math.PI; controls.autoRotate=true; controls.autoRotateSpeed=0.30; controls.update();
+
+scene.add(new THREE.AmbientLight('#1a1a2e',0.8));
+scene.add(new THREE.HemisphereLight('#8899bb','#111122',1.5));
+function addLight(pos,col,int){ const l=new THREE.PointLight(col,int,0,1.6); l.position.set(...pos); scene.add(l); return l; }
+addLight([3,3.5,5],'#fffef5',400); addLight([-3,2,-4],'#c0d0ff',200); addLight([0,-0.5,4],'#445566',80);
+
+const RING_MAJOR=2.6, RING_MINOR=0.22;
+let ringTex=createRingTexture();
+const ringGeom=new THREE.TorusGeometry(RING_MAJOR,RING_MINOR,64,256);
+const ringMat=new THREE.MeshStandardMaterial({map:ringTex,metalness:0.15,roughness:0.35,color:'#ffffff'});
+const ring=new THREE.Mesh(ringGeom,ringMat); ring.rotation.x=Math.PI*0.42; ring.castShadow=true; ring.receiveShadow=true; scene.add(ring);
+
+const PHI=SpectralEngine.PHI;
+const LUNAR_RING_MAJOR=RING_MAJOR/PHI, LUNAR_RING_MINOR=RING_MINOR/PHI;
+function createLunarRingTexture(){
+  const W=1024,H=8,c=document.createElement('canvas'); c.width=W; c.height=H; const ctx=c.getContext('2d');
+  ctx.fillStyle='#000000'; ctx.fillRect(0,0,W,H);
+  for(let x=0;x<W;x++){ const phaseDeg=(x/W)*360, illum=(1-Math.cos(phaseDeg*Math.PI/180))/2, v=Math.round(20+illum*200); ctx.fillStyle=`rgb(${v},${v},${Math.round(v*1.1)})`; ctx.fillRect(x,0,1,H); }
+  const tex=new THREE.CanvasTexture(c); tex.wrapS=THREE.RepeatWrapping; tex.wrapV=THREE.RepeatWrapping; tex.colorSpace=THREE.SRGBColorSpace; tex.minFilter=THREE.LinearMipmapLinearFilter; tex.magFilter=THREE.LinearFilter; tex.generateMipmaps=true; return tex;
+}
+const lunarRingTex=createLunarRingTexture();
+const lunarRingGeom=new THREE.TorusGeometry(LUNAR_RING_MAJOR,LUNAR_RING_MINOR,48,192);
+const lunarRingMat=new THREE.MeshStandardMaterial({map:lunarRingTex,metalness:0.08,roughness:0.40,color:'#ffffff',emissive:'#222233',emissiveIntensity:0.3});
+const lunarRing=new THREE.Mesh(lunarRingGeom,lunarRingMat); ring.add(lunarRing);
+const miniPlumbobGeom=new THREE.OctahedronGeometry(0.07,0);
+const miniPlumbobMat=new THREE.MeshBasicMaterial({color:'#c0c0d8'});
+const miniPlumbob=new THREE.Mesh(miniPlumbobGeom,miniPlumbobMat); ring.add(miniPlumbob);
+
+const YEAR_BASE_R=LUNAR_RING_MAJOR/PHI, SPIRAL_EXPANSION=0.12, SPIRAL_Z_STEP=0.08, SPIRAL_TURNS=5;
+function buildSpiralCurve(baseR,expansion,zStep,turns){
+  const pts=[]; const N=turns*128;
+  for(let i=0;i<=N;i++){ const t=(i/N)*turns*Math.PI*2; const r=baseR+expansion*(t/(Math.PI*2)); const z=zStep*(t/(Math.PI*2)); pts.push(new THREE.Vector3(r*Math.cos(t),r*Math.sin(t),z)); }
+  return new THREE.CatmullRomCurve3(pts);
+}
+const spiralCurve=buildSpiralCurve(YEAR_BASE_R,SPIRAL_EXPANSION,SPIRAL_Z_STEP,SPIRAL_TURNS);
+const spiralTubeGeom=new THREE.TubeGeometry(spiralCurve,SPIRAL_TURNS*128,0.030,8,false);
+const spiralTubeMat=new THREE.MeshStandardMaterial({color:'#2a1a18',metalness:0.35,roughness:0.50,emissive:'#110606',emissiveIntensity:0.30});
+const spiralTube=new THREE.Mesh(spiralTubeGeom,spiralTubeMat); ring.add(spiralTube);
+const sunBallGeom=new THREE.SphereGeometry(0.10,20,20);
+const sunBallMat=new THREE.MeshBasicMaterial({color:'#ffcc44'});
+const sunBall=new THREE.Mesh(sunBallGeom,sunBallMat); ring.add(sunBall);
+const yearPlumbobGeom=new THREE.OctahedronGeometry(0.04,0);
+const yearPlumbobMat=new THREE.MeshBasicMaterial({color:'#ffcc88'});
+const yearPlumbob=new THREE.Mesh(yearPlumbobGeom,yearPlumbobMat); ring.add(yearPlumbob);
+
+const APHELION_2025_JD=2460862.3;
+const markerSpheres=[];
+function createMarker(haAngle,colorHex,size=0.07){
+  const geom=new THREE.SphereGeometry(size,16,16);
+  const mat=new THREE.MeshStandardMaterial({color:colorHex,emissive:colorHex,emissiveIntensity:0.8});
+  const sphere=new THREE.Mesh(geom,mat); sphere.userData={haAngle}; ring.add(sphere); markerSpheres.push(sphere); return sphere;
+}
+createMarker(SolarCalc.haNadir,'#FF3311',0.12);
+createMarker(SolarCalc.haLever,'#9966CC',0.07);
+createMarker(SolarCalc.haMidi,'#44CC66',0.09);
+createMarker(SolarCalc.haCoucher,'#FF4422',0.07);
+function updateMarkerPositions(){
+  markerSpheres.forEach(s=>{ const ha=s.userData.haAngle; const deg=((ha-180)+360)%360; const a=(deg/360)*Math.PI*2; s.position.set(RING_MAJOR*Math.cos(a),RING_MAJOR*Math.sin(a),RING_MINOR+0.08); });
+}
+updateMarkerPositions();
+
+const plumbobGeom=new THREE.OctahedronGeometry(0.22,0);
+const plumbobMat=new THREE.MeshBasicMaterial({color:'#ffffff'});
+const plumbob=new THREE.Mesh(plumbobGeom,plumbobMat); ring.add(plumbob);
+const plumbobLight=new THREE.PointLight('#ffffff',10,2.0,2.0); ring.add(plumbobLight);
+const trailGeom=new THREE.SphereGeometry(0.10,8,8);
+const trailMat=new THREE.MeshBasicMaterial({color:'#ffffff',transparent:true,opacity:0.55});
+const trail=new THREE.Mesh(trailGeom,trailMat); ring.add(trail);
+
+const MOON_SEMI_MAJOR=RING_MAJOR+0.55, MOON_ECC=0.0549;
+function ellipseRadius(theta,omega){ const a=MOON_SEMI_MAJOR, e=MOON_ECC; return a*(1-e*e)/(1+e*Math.cos(theta-omega)); }
+function buildEllipseLine(omega){ const pts=[]; for(let i=0;i<=256;i++){ const theta=(i/256)*Math.PI*2; const r=ellipseRadius(theta,omega); pts.push(new THREE.Vector3(r*Math.cos(theta),r*Math.sin(theta),-0.50)); } return new THREE.BufferGeometry().setFromPoints(pts); }
+const moonOrbitLine=new THREE.Line(buildEllipseLine(0),new THREE.LineBasicMaterial({color:'#334455',transparent:true,opacity:0.40})); ring.add(moonOrbitLine);
+const moonGeom=new THREE.SphereGeometry(0.10,20,20);
+const moonMat=new THREE.MeshStandardMaterial({color:'#d0d0e0',emissive:'#c0c0d0',emissiveIntensity:0.6});
+const moonMarker=new THREE.Mesh(moonGeom,moonMat); ring.add(moonMarker);
+const moonLight=new THREE.PointLight('#c0c0e8',2.5,1.0,1.8); ring.add(moonLight);
+const apGeom=new THREE.SphereGeometry(0.05,8,8);
+const apMarker=new THREE.Mesh(apGeom,new THREE.MeshBasicMaterial({color:'#ff6644'}));
+const peMarker=new THREE.Mesh(apGeom,new THREE.MeshBasicMaterial({color:'#4488ff'}));
+ring.add(apMarker); ring.add(peMarker);
+
+const ringGlows=[];
+function addRingGlow(haAngle,colorHex,intensity=0.35){
+  const pt=new THREE.PointLight(colorHex,intensity,0.5,1.3); pt.userData={haAngle}; ring.add(pt); ringGlows.push(pt); return pt;
+}
+addRingGlow(SolarCalc.haLever,'#8040C0',0.25);
+addRingGlow(SolarCalc.haMidi,'#33CC66',0.30);
+addRingGlow(SolarCalc.haCoucher,'#FF3311',0.28);
+addRingGlow(SolarCalc.haNadir,'#FF1100',0.18);
+function updateRingGlowPositions(){
+  ringGlows.forEach(pt=>{ const deg=((pt.userData.haAngle-180)+360)%360; const a=(deg/360)*Math.PI*2; pt.position.set(RING_MAJOR*Math.cos(a),RING_MAJOR*Math.sin(a),0); });
+}
+updateRingGlowPositions();
+
+const composer=new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene,camera));
+const bloomPass=new UnrealBloomPass(new THREE.Vector2(window.innerWidth,window.innerHeight),1.0,0.4,0.55);
+composer.addPass(bloomPass);
+
+// ═══════════════════════════════════════════════════════════════════════
+//  ANIMATION AVEC SYNCHRONISATION DE L'OFFSET
+// ═══════════════════════════════════════════════════════════════════════
+
+let trailAngle=0;
+let lastOffsetDeg=0;
+let lastTextureUpdateKey=0;
+
+function animate(){
+  requestAnimationFrame(animate);
+  // Synchronisation : l'offset en degrés pilote le décalage en jours
+  SolarCalc._offsetDays = SpectralEngine._offsetDeg / 360;
+
+  const color=SpectralEngine.getColor();
+  const wl=color.wlExact;
+  const hex=SpectralEngine.rgbToHex(color.rgb);
+
+  // Mise à jour de la texture si le spectre change significativement
+  const anchors=SpectralEngine._anchors();
+  const currentLambdaMax=anchors[anchors.length-1].wl;
+  const currentDayPct=SolarCalc.jourDeg/360;
+  const texKey=Math.floor(currentLambdaMax*1000)+Math.floor(currentDayPct*1000);
+  if(texKey!==lastTextureUpdateKey){
+    ringTex=createRingTexture();
+    ringTex.userMax=currentLambdaMax;
+    ringTex.userDayPct=currentDayPct;
+    ringMat.map=ringTex;
+    ringMat.map.needsUpdate=true;
+    lastTextureUpdateKey=texKey;
+  }
+
+  // Plumbob
+  const ha=SpectralEngine.rotationHA();
+  const degSinceNadir=((ha-180)+360)%360;
+  const angle=(degSinceNadir/360)*Math.PI*2;
+  const orbitR=RING_MAJOR+RING_MINOR+0.24;
+  plumbob.position.set(orbitR*Math.cos(angle),orbitR*Math.sin(angle),RING_MINOR);
+  const radIn=new THREE.Vector3(-Math.cos(angle),-Math.sin(angle),0).normalize();
+  plumbob.quaternion.setFromUnitVectors(new THREE.Vector3(0,1,0),radIn);
+  plumbobLight.position.copy(plumbob.position);
+  const bright=(color.rgb[0]+color.rgb[1]+color.rgb[2])/3;
+  plumbobMat.color.copy(bright<0.2?new THREE.Color('#ffffff').lerp(new THREE.Color(hex),0.3):new THREE.Color(hex));
+
+  // Trainée
+  trailAngle+=(angle-trailAngle)*0.08;
+  trail.position.set(orbitR*Math.cos(trailAngle),orbitR*Math.sin(trailAngle),0.10);
+  trailMat.color.copy(new THREE.Color(hex));
+  trailMat.opacity=color.isNadir?0.8:0.35;
+
+  // Lune : tout est maintenant piloté par SolarCalc.moon (qui utilise l'offset)
+  const moon=SolarCalc.moon;
+  const moonPhaseDeg=moon.phase;   // déjà décalée via le JD
+  const moonAng=(moonPhaseDeg/360)*Math.PI*2;
+  // Périgée : on utilise la même méthode avec les mêmes paramètres (déjà décalés)
+  const jdNow=SolarCalc._jdWithOffset();
+  const T=(jdNow-2451545.0)/36525;
+  const perigeeLon=(83.3535+4069.0137*T+360)%360;
+  const sunLonSimpl=(280.46+36000.77*T)%360;
+  const peAng=((perigeeLon-sunLonSimpl+degSinceNadir+360)%360)/360*Math.PI*2;
+  const apAng=(peAng+Math.PI)%(2*Math.PI);
+  moonOrbitLine.geometry.dispose();
+  moonOrbitLine.geometry=buildEllipseLine(peAng);
+  const moonR=ellipseRadius(moonAng,peAng);
+  const rAp=ellipseRadius(apAng,peAng);
+  const rPe=ellipseRadius(peAng,peAng);
+  moonMarker.position.set(moonR*Math.cos(moonAng),moonR*Math.sin(moonAng),-0.50);
+  apMarker.position.set(rAp*Math.cos(apAng),rAp*Math.sin(apAng),-0.50);
+  peMarker.position.set(rPe*Math.cos(peAng),rPe*Math.sin(peAng),-0.50);
+  const moonDist=moon.dist;
+  const distRatio=(moonDist-356000)/(406000-356000);
+  moonMarker.scale.setScalar(0.75+0.25*(1-distRatio));
+  moonLight.position.copy(moonMarker.position);
+  moonMat.emissiveIntensity=0.15+moon.illum*1.0;
+  moonLight.intensity=0.3+moon.illum*5.0;
+  // Mini plumbob lunaire
+  const lunarAng=(moonPhaseDeg/360)*Math.PI*2;
+  const lunarOrbitR=LUNAR_RING_MAJOR+LUNAR_RING_MINOR+0.08;
+  miniPlumbob.position.set(lunarOrbitR*Math.cos(lunarAng),lunarOrbitR*Math.sin(lunarAng),LUNAR_RING_MINOR+0.04);
+  miniPlumbob.rotation.y=-lunarAng+Math.PI/2;
+  miniPlumbobMat.color.setRGB(0.55+moon.illum*0.45,0.55+moon.illum*0.45,0.60+moon.illum*0.40);
+
+  // Spirale annuelle (déjà pilotée par SolarCalc._offsetDays via jdNow)
+  const yearsSinceAphelion=(jdNow-APHELION_2025_JD)/365.25;
+  const yearProgress=yearsSinceAphelion%1;
+  const yearAng=yearProgress*Math.PI*2;
+  const spiralR=YEAR_BASE_R+yearsSinceAphelion*SPIRAL_EXPANSION+0.04;
+  const spiralZ=yearsSinceAphelion*SPIRAL_Z_STEP;
+  yearPlumbob.position.set(spiralR*Math.cos(yearAng),spiralR*Math.sin(yearAng),spiralZ+0.03);
+  yearPlumbob.rotation.y=-yearAng+Math.PI/2;
+  const yearWarmth=0.5-0.5*Math.cos(yearProgress*Math.PI*2);
+  yearPlumbobMat.color.setRGB(0.7+yearWarmth*0.3,0.6+yearWarmth*0.2,0.3+(1-yearWarmth)*0.4);
+  sunBall.position.set(spiralR*Math.cos(yearAng),spiralR*Math.sin(yearAng),spiralZ+0.06);
+
+  // HUD Lune
+  const moonNames=['● nouvelle','🌒 croissant','◐ quartier','🌔 gibbeuse','○ pleine','🌖 gibbeuse','◑ quartier','🌘 croissant'];
+  const moonIdx=Math.round(moon.phase/45)%8;
+  document.getElementById('hud_moon').textContent=`${moonNames[moonIdx]} · ${(moon.illum*100).toFixed(0)}% · ${Math.round(moonDist)} km (AP 406700 / PE 356400)`;
+
+  const freqTHz=wl>10?(299792458/(wl*1e-9)/1e12).toFixed(1):'---';
+  document.getElementById('hud_freq').textContent=freqTHz;
+  document.getElementById('hud_phi').textContent=`${SpectralEngine.PHI.toFixed(3)} · 1:φ:φ²`;
+
+  updateMarkerPositions();
+  updateRingGlowPositions();
+
+  // Bloom
+  if(color.isNadir){
+    bloomPass.strength+=(2.5-bloomPass.strength)*0.25;
+    bloomPass.threshold+=(0.15-bloomPass.threshold)*0.25;
+    bloomPass.radius+=(0.7-bloomPass.radius)*0.25;
+  }else{
+    bloomPass.strength+=(1.0-bloomPass.strength)*0.06;
+    bloomPass.threshold+=(0.55-bloomPass.threshold)*0.06;
+    bloomPass.radius+=(0.4-bloomPass.radius)*0.06;
+  }
+
+  // Tempo (dérivée centrée)
+  const deltaDeg=0.01;
+  SpectralEngine._offsetDeg+=deltaDeg;
+  const wlPlus=SpectralEngine.currentWavelength().wlExact;
+  SpectralEngine._offsetDeg-=2*deltaDeg;
+  const wlMinus=SpectralEngine.currentWavelength().wlExact;
+  SpectralEngine._offsetDeg+=deltaDeg;
+  const dwl_deg=(wlPlus-wlMinus)/(2*deltaDeg);
+  const nmPerDeg=Math.abs(dwl_deg);
+  const secPerDeg=86164/360;
+  const secPerNm=nmPerDeg>1e-6?secPerDeg/nmPerDeg:999;
+  const nmPerRotation=nmPerDeg*360;
+  const lambdaVal=document.getElementById('lambda-val');
+  const lambdaSub=document.getElementById('lambda-sub');
+  const tempoEl=document.getElementById('tempo');
+  lambdaVal.textContent=color.wavelength;
+  lambdaVal.style.color=hex;
+  let glowHex=hex, glowBoost=1;
+  if(color.isIR||color.isSubVisible){ glowHex='#8899bb'; glowBoost=3; }
+  lambdaVal.style.textShadow=color.isNadir?'0 0 30px #FF0000, 0 0 80px #FF4400':`0 0 ${12*glowBoost}px ${glowHex}, 0 0 ${30*glowBoost}px ${glowHex}, 0 0 ${60*glowBoost}px ${glowHex}`;
+  lambdaSub.style.color=color.isIR||color.isSubVisible?'#8899bb':hex;
+  lambdaSub.style.opacity=color.isIR||color.isSubVisible?'0.8':'0.5';
+  lambdaSub.textContent=color.isIR?'n m  ⬆ IR':color.isSubVisible?'n m  ⬇ UV':'n m';
+  tempoEl.textContent=`1 nm = ${secPerNm.toFixed(1)} s  ·  ${nmPerRotation.toFixed(0)} nm/rotation`;
+  tempoEl.style.color=color.isIR||color.isSubVisible?'#8899bb':hex;
+  tempoEl.style.opacity=color.isIR||color.isSubVisible?'0.7':'0.35';
+
+  // HUD jour/nuit
+  document.getElementById('hud_phase').textContent=color.phase;
+  document.getElementById('hud_phase').className=color.isNadir?'nadir':'phase';
+  document.getElementById('hud_nadir').textContent='0nm';
+  document.getElementById('hud_nadir').className=color.isNadir?'nadir':'val';
+  document.getElementById('hud_midi').textContent='555nm';
+  document.getElementById('ctl_lever').textContent='380nm';
+  document.getElementById('ctl_coucher').textContent='700nm';
+  const pctJour=(SolarCalc.jourDeg/360*100).toFixed(1);
+  const pctNuit=(SolarCalc.nuitDeg/360*100).toFixed(1);
+  document.getElementById('hud_daypct').textContent=pctJour+'%';
+  document.getElementById('hud_nightpct').textContent=pctNuit+'%';
+
+  // Relativité
+  const v_earth=29780;
+  const gamma=1/Math.sqrt(1-Math.pow(v_earth/299792458,2));
+  const timeDilationPpb=(gamma-1)*1e9;
+  document.getElementById('hud_gamma').textContent=`γ-1 ≈ ${timeDilationPpb.toFixed(3)} ppb`;
+
+  controls.update();
+  composer.render();
+}
+animate();
+
+// Contrôles
+window.addEventListener('keydown',(e)=>{
+  const step=e.ctrlKey?360.0:e.shiftKey?15.0:1.0;
+  if(e.key==='ArrowRight') SpectralEngine._offsetDeg+=step;
+  if(e.key==='ArrowLeft') SpectralEngine._offsetDeg-=step;
+  if(e.key==='0') SpectralEngine._offsetDeg=0;
+  if(e.key===' '){ e.preventDefault(); controls.autoRotate=!controls.autoRotate; }
+});
+window.addEventListener('resize',()=>{ camera.aspect=window.innerWidth/window.innerHeight; camera.updateProjectionMatrix(); renderer.setSize(window.innerWidth,window.innerHeight); composer.setSize(window.innerWidth,window.innerHeight); });
+console.log('%c◈ Anneau Spectral — Édition cosmologique (offset unifié) ◈%c\nTouches ← → : décalage temporel cohérent (Soleil + Lune + spirale)',
+  'color:#FFFFFF;font-size:14px;', 'color:#999;');
+</script>
+</body>
+</html>
